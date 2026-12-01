@@ -874,7 +874,7 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
             const auto PARENTFADEALPHA = renderdata.fadeAlpha;
 
             pWindow->popupHead()->breadthfirst(
-                [this, &ctx, &renderdata, PARENTFADEALPHA](WP<Desktop::View::CPopup> popup, void* data) {
+                [&ctx, &renderdata, PARENTFADEALPHA](WP<Desktop::View::CPopup> popup, void* data) {
                     if (!shouldRenderPopup(popup, renderdata.workspacePresentation.workspaceScene))
                         return;
 
@@ -2291,8 +2291,6 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
 
     static int                                   damageBlinkCleanup = 0; // because double-buffered
 
-    const float                                  ZOOMFACTOR = pMonitor->m_cursorZoom->value();
-
     if (pMonitor->m_pixelSize.x < 1 || pMonitor->m_pixelSize.y < 1) {
         LOG(Log::ERR, "Refusing to render a monitor because of an invalid pixel size: {}", pMonitor->m_pixelSize);
         return;
@@ -2389,6 +2387,9 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
 
     TRACY_GPU_ZONE("Render");
 
+    // read after frameTick(), which can change the zoom
+    const float ZOOMFACTOR = pMonitor->m_cursorZoom->value();
+
     static bool zoomLock = false;
     if (zoomLock && ZOOMFACTOR == 1.f) {
         Pointer::mgr()->unlockSoftwareAll();
@@ -2407,7 +2408,9 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
         renderOptions.useNearestNeighbor = false;
     }
 
-    const bool                                        ZOOM_DAMAGE_ENTIRE = pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor);
+    // has to go through the damage ring, otherwise older buffers will keep the previous zoom
+    if (pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor))
+        pMonitor->m_damage.damageEntire();
 
     CRegion                                           damage, finalDamage;
     std::optional<Monitor::CDamageRing::CTransaction> damageTransaction;
@@ -2422,8 +2425,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     });
 
     // if we have no tracking or full tracking, invalidate the entire monitor
-    if (*PDAMAGETRACKINGMODE == DAMAGE_TRACKING_NONE || *PDAMAGETRACKINGMODE == DAMAGE_TRACKING_MONITOR || pMonitor->m_forceFullFrames > 0 || damageBlinkCleanup > 0 ||
-        ZOOM_DAMAGE_ENTIRE)
+    if (*PDAMAGETRACKINGMODE == DAMAGE_TRACKING_NONE || *PDAMAGETRACKINGMODE == DAMAGE_TRACKING_MONITOR || pMonitor->m_forceFullFrames > 0 || damageBlinkCleanup > 0)
         damage = {0, 0, sc<int>(pMonitor->m_transformedSize.x) * 10, sc<int>(pMonitor->m_transformedSize.y) * 10};
 
     finalDamage = damage;
@@ -2564,10 +2566,10 @@ static hdr_output_metadata       createHDRMetadata(SImageDescription settings, P
         default: return NO_HDR_METADATA; // empty metadata for SDR
     }
 
-    const auto toNits  = [](uint32_t value) { return sc<uint16_t>(std::round(value)); };
-    const auto to16Bit = [](float value) { return sc<uint16_t>(std::round(value * 50000)); };
+    const auto toNits  = [](uint32_t value) { return sc<uint16_t>(std::min<uint32_t>(value, UINT16_MAX)); };
+    const auto to16Bit = [](float value) { return sc<uint16_t>(std::round(std::clamp(value, 0.F, 1.F) * 50000)); };
 
-    auto       colorimetry = settings.getPrimaries();
+    auto       colorimetry = settings.masteringPrimaries != SPCPRimaries{} ? settings.masteringPrimaries : settings.getPrimaries();
     auto       luminances  = settings.masteringLuminances.max > 0 ? settings.masteringLuminances :
                                                                     (settings.luminances != SImageDescription::SPCLuminances{} ?
                                                                          SImageDescription::SPCMasteringLuminances{.min = settings.luminances.min, .max = settings.luminances.max} :
@@ -2642,6 +2644,7 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
     static auto PNSINTEROP = CConfigValue<Config::INTEGER>("render:non_shader_cm_interop");
 
     const bool  configuredHDR = (pMonitor->m_cmType == NCMType::CM_HDR_EDID || pMonitor->m_cmType == NCMType::CM_HDR);
+    const bool  canAutoHDR    = *PAUTOHDR && pMonitor->m_activeMonitorRule.m_iccFile.empty();
     bool        wantHDR       = configuredHDR;
 
     const auto  FULLSCREEN_WORKSPACE = pMonitor->getCurrentWorkspace();
@@ -2654,18 +2657,17 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
         // HDR scRGB - monitor settings
         // HDR PQ surface & DS is active - surface settings
 
-        bool       hdrIsHandled = false;
-        const auto ROOT_SURF    = FULLSCREEN_WINDOW ? FULLSCREEN_WINDOW->wlSurface()->resource() : nullptr;
-        const auto SURF         = ROOT_SURF ? ROOT_SURF->findWithCM() : nullptr;
-        const bool SURF_HAS_CM  = SURF && SURF->m_colorManagement.valid() && SURF->m_colorManagement->hasImageDescription();
-        // we can't DS scRGB
-        const bool SURF_HDR_PASSTHROUGH = SURF_HAS_CM && SURF->m_colorManagement->isHDR() && !SURF->m_colorManagement->isWindowsScRGB();
+        bool       hdrIsHandled         = false;
+        const auto ROOT_SURF            = FULLSCREEN_WINDOW ? FULLSCREEN_WINDOW->wlSurface()->resource() : nullptr;
+        const auto SURF                 = ROOT_SURF ? ROOT_SURF->findWithCM() : nullptr;
+        const bool SURF_HAS_CM          = SURF && SURF->m_colorManagement.valid() && SURF->m_colorManagement->hasImageDescription();
+        const bool SURF_HDR_PASSTHROUGH = SURF_HAS_CM && SURF->m_colorManagement->isHDR() && SURF->m_colorManagement->isScanoutable();
 
         if (FULLSCREEN_WINDOW) {
             // we have a surface with image description
             if (SURF_HAS_CM) {
                 const bool surfaceIsHDR = SURF->m_colorManagement->isHDR();
-                wantHDR                 = *PAUTOHDR && surfaceIsHDR;
+                wantHDR                 = configuredHDR || (canAutoHDR && surfaceIsHDR);
                 if (FULLSCREEN_WINDOW && FULLSCREEN_WINDOW->m_ruleApplicator->noAutoHDR().valueOrDefault())
                     wantHDR = configuredHDR;
                 if (SURF_HDR_PASSTHROUGH && !pMonitor->m_lastScanout.expired()) {
@@ -2680,10 +2682,6 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
                 }
             }
         }
-
-        // Do it here instead of disabling the block above to allow hdr -> hdr metadata changes in fullscreen
-        if (!*PAUTOHDR && !pMonitor->m_lastScanout)
-            wantHDR = configuredHDR;
 
         if (!hdrIsHandled) {
             const bool HDR_CHANGED = pMonitor->inHDR() != wantHDR;
@@ -2714,6 +2712,11 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
 
             pMonitor->m_needsHDRupdate = true;
         }
+    } else if (pMonitor->inHDR()) {
+        LOG(Log::INFO, "[CM] HDR isn't supported anymore, restoring SDR mode");
+        pMonitor->m_output->state->setHDRMetadata(NO_HDR_METADATA);
+        pMonitor->m_hdrMetadataFromSurface = false;
+        pMonitor->m_hdrMetadataWindow.reset();
     }
 
     const bool needsWCG = pMonitor->wantsWideColor();
@@ -3792,7 +3795,8 @@ SP<ITexture> IHyprRenderer::renderSplash(const std::function<SP<ITexture>(const 
     return tex;
 }
 
-using ColorConversionKey = std::tuple<float, float, float, float, uint64_t>;
+// color, target description, SDR min and max luminance, saturation, brightness
+using ColorConversionKey = std::tuple<float, float, float, float, uint64_t, float, int, float, float>;
 
 struct SColorConversionKeyHash {
     size_t operator()(const ColorConversionKey& key) const {
@@ -3803,11 +3807,7 @@ struct SColorConversionKeyHash {
         // distribute bits and reduce collisions between adjacent fields.
         const auto hashCombine = [&hash](const auto& value) { hash ^= std::hash<std::decay_t<decltype(value)>>{}(value) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2); };
 
-        hashCombine(std::get<0>(key));
-        hashCombine(std::get<1>(key));
-        hashCombine(std::get<2>(key));
-        hashCombine(std::get<3>(key));
-        hashCombine(std::get<4>(key));
+        std::apply([&hashCombine](const auto&... values) { (hashCombine(values), ...); }, key);
 
         return hash;
     }
@@ -3833,13 +3833,17 @@ CHyprColor IHyprRenderer::getConvertedColor(CRenderContext& ctx, const CHyprColo
     if (colorConversionCache.size() >= MAX_COLOR_CONVERSION_CACHE_SIZE)
         colorConversionCache.clear();
 
-    const ColorConversionKey key = {color.r, color.g, color.b, color.a, DESCR->id()};
+    const auto               PMONITOR        = ctx.m_data.pMonitor;
+    const float              SDRMINLUMINANCE = PMONITOR ? PMONITOR->m_sdrMinLuminance : -1.F;
+    const int                SDRMAXLUMINANCE = PMONITOR ? PMONITOR->m_sdrMaxLuminance : -1;
+    const ColorConversionKey key             = {
+        color.r, color.g, color.b, color.a, DESCR->id(), SDRMINLUMINANCE, SDRMAXLUMINANCE, PMONITOR ? PMONITOR->m_sdrSaturation : 1.F, PMONITOR ? PMONITOR->m_sdrBrightness : 1.F,
+    };
 
     if (const auto IT = colorConversionCache.find(key); IT != colorConversionCache.end())
         return IT->second;
 
-    const auto settings  = getCMSettings(ctx, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, nullptr, true, ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMinLuminance : -1,
-                                         ctx.m_data.pMonitor ? ctx.m_data.pMonitor->m_sdrMaxLuminance : -1);
+    const auto settings  = getCMSettings(ctx, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, nullptr, true, SDRMINLUMINANCE, SDRMAXLUMINANCE);
     const auto converted = convertColor(color, DEFAULT_SRGB_IMAGE_DESCRIPTION, DESCR, settings);
     colorConversionCache.emplace(key, converted);
 

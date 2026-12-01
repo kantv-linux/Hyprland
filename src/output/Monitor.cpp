@@ -590,6 +590,7 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
     switch (cmType) {
         case NCMType::CM_SRGB:
             m_imageDescription = CImageDescription::from({.transferFunction = chosenSdrEotf,
+                                                          .primariesNameSet = true,
                                                           .primariesNamed   = NColorManagement::CM_PRIMARIES_SRGB,
                                                           .primaries        = NColorManagement::getPrimaries(NColorManagement::CM_PRIMARIES_SRGB)});
             break; // assumes SImageDescription defaults to sRGB
@@ -648,13 +649,17 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
         default: UNREACHABLE();
     }
 
-    if (oldImageDescription != m_imageDescription) {
-        if (PROTO::colorManagement)
-            PROTO::colorManagement->onMonitorImageDescriptionChanged(m_self);
-        m_blurFBDirty = true;
-        // the output's colour transform changed, so everything already composited is stale
-        g_pHyprRenderer->damageMonitor(m_self.lock());
-    }
+    if (oldImageDescription != m_imageDescription)
+        onImageDescriptionChanged();
+}
+
+void CMonitor::onImageDescriptionChanged() {
+    if (PROTO::colorManagement)
+        PROTO::colorManagement->onMonitorImageDescriptionChanged(m_self);
+    m_blurFBDirty = true;
+    // the output's colour transform changed, so everything already composited is stale
+    g_pHyprRenderer->damageMonitor(m_self.lock());
+    m_events.imageDescriptionChanged.emit();
 }
 
 bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
@@ -701,8 +706,14 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
                 ErrorOverlay::overlay()->queueError(std::format("failed to apply icc {} to {}: {}", m_activeMonitorRule.m_iccFile, m_name, image.error()));
                 m_imageDescription = CImageDescription::from(SImageDescription{});
             }
+
+            // an ICC overrides the preset
+            m_cmType = NCMType::CM_SRGB;
+            onImageDescriptionChanged();
         }
     }
+
+    updateVCGTRamps();
 
     Vector2D xfmd     = m_transform % 2 == 1 ? Vector2D{m_pixelSize.y, m_pixelSize.x} : m_pixelSize;
     m_size            = (xfmd / m_scale).round();
@@ -1084,8 +1095,6 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
         m_background.reset();
         m_splash.reset();
     }
-
-    updateVCGTRamps();
 
     LOG(Log::DEBUG, "Monitor {} data dump: res {:X}@{:.2f}Hz, scale {:.2f}, transform {}, pos {:X}, 10b {}", m_name, m_pixelSize, m_refreshRate, m_scale, sc<int>(m_transform),
         m_position, sc<int>(m_enabled10bit));
@@ -2060,16 +2069,18 @@ uint16_t CMonitor::isDSBlocked(bool full) {
             return reasons;
     }
 
-    const bool surfaceIsHDR   = PSURFACE->m_colorManagement.valid() && PSURFACE->m_colorManagement->isHDR();
-    const bool surfaceIsScRGB = surfaceIsHDR && PSURFACE->m_colorManagement->isWindowsScRGB();
+    const auto& CM           = PSURFACE->m_colorManagement;
+    const bool  surfaceIsHDR = CM.valid() && CM->isHDR();
 
-    if (surfaceIsScRGB)
-        reasons |= DS_BLOCK_CM; // block scRGB
+    if (CM.valid() && !CM->isScanoutable())
+        reasons |= DS_BLOCK_CM; // block content the display can't decode
+    else if (surfaceIsHDR != inHDR())
+        reasons |= DS_BLOCK_CM; // block content that doesn't match the monitor's mode
     else if (*PNONSHADER != CM_NS_IGNORE) {
         if (!surfaceIsHDR && needsCM() && !canNoShaderCM(true))
             reasons |= DS_BLOCK_CM; // block SDR that needs CM while non-shader CM isn't available
-        else if (surfaceIsHDR && !inHDR())
-            reasons |= DS_BLOCK_CM; // block HDR while monitor isn't in HDR mode
+        else if (surfaceIsHDR && CM->imageDescription().getPrimaries() != NColorPrimaries::BT2020)
+            reasons |= DS_BLOCK_CM; // block HDR with primaries other than the signalled ones
     }
 
     return reasons;
@@ -2430,7 +2441,8 @@ float CMonitor::maxCLL() {
 }
 
 bool CMonitor::wantsWideColor() {
-    return supportsWideColor() && (wantsHDR() || m_imageDescription->value().primariesNamed == CM_PRIMARIES_BT2020);
+    const auto& DESC = m_imageDescription->value();
+    return supportsWideColor() && (wantsHDR() || (DESC.primariesNameSet && DESC.primariesNamed == CM_PRIMARIES_BT2020));
 }
 
 bool CMonitor::wantsHDR() {
@@ -2745,8 +2757,8 @@ bool CMonitor::needsACopyFB() {
 
 bool CMonitor::needsUnmodifiedCopy() {
     static const auto PKEEP = CConfigValue<Config::INTEGER>("render:keep_unmodified_copy");
-    if (*PKEEP == 1)
-        return true;
+    if (*PKEEP != 2)
+        return *PKEEP == 1;
 
     const bool HAS_MODS = m_sdrMinLuminance != SDR_MIN_LUMINANCE || m_sdrMaxLuminance != SDR_MAX_LUMINANCE || (m_sdrBrightness > 0 && m_sdrBrightness != 1.0) ||
         (m_sdrSaturation > 0 && m_sdrSaturation != 1.0);
@@ -2755,10 +2767,7 @@ bool CMonitor::needsUnmodifiedCopy() {
         return false;
 
     // TODO handle some FP16 cases
-    if (m_imageDescription->value().transferFunction != CM_TRANSFER_FUNCTION_ST2084_PQ && m_imageDescription->value().transferFunction != CM_TRANSFER_FUNCTION_HLG)
-        return false;
-
-    return *PKEEP == 2 ? true : needsACopyFB();
+    return m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_ST2084_PQ || m_imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_HLG;
 }
 
 bool CMonitor::useFP16() {
