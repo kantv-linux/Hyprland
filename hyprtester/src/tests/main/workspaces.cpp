@@ -1134,6 +1134,10 @@ TEST_CASE(borderGrabBandDoesNotStealOverlappingWindowHit) {
     OK(getFromSocket("/dispatch hl.dsp.window.resize({ x = 400, y = 400, window = 'class:band_upper' })"));
     OK(getFromSocket("/dispatch hl.dsp.window.move({ x = 520, y = 100, window = 'class:band_upper' })"));
 
+    // the probes hit-test the current box and the moves above animate into place:
+    // give them time to land so both bands are where the probe points assume
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
     // band_upper's grab band starts at x=468, band_lower's real box ends at x=500.
     // (480, 300) is inside the band but outside band_upper's real box, and inside
     // band_lower's real box: the lower window must win the hit.
