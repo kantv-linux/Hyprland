@@ -15,7 +15,12 @@
 using namespace Hyprutils::String;
 using namespace Hyprutils::Memory;
 
+#include <cerrno>
 #include <fcntl.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <iterator>
 #include <vector>
 #include <stdexcept>
@@ -54,6 +59,16 @@ static void reapZombieChildrenAutomatically() {
 
 int main(int argc, char** argv) {
     diagMark("hyprland main enter");
+
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
+        diagMark("mlockall failed: errno=" + std::to_string(errno));
+    if (setpriority(PRIO_PROCESS, 0, -10) != 0)
+        diagMark("setpriority -10 failed: errno=" + std::to_string(errno));
+    struct sched_param sp = {};
+    if (sched_setscheduler(0, SCHED_OTHER | SCHED_RESET_ON_FORK, &sp) != 0)
+        diagMark("sched_setscheduler reset-on-fork failed: errno=" + std::to_string(errno));
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
+        diagMark("prctl clear ambient caps failed: errno=" + std::to_string(errno));
 
     // export HYPRLAND_CMD
     std::string cmd = argv[0];
