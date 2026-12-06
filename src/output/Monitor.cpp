@@ -1402,14 +1402,14 @@ static bool shouldWraparound(const Workspace::WorkspaceIDContainer id1, const Wo
     return std::min(id1, id2) == lowestID && std::max(id1, id2) == highestID;
 }
 
-void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bool noMouseMove, bool noFocus) {
+void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, eWorkspaceChangeProps flag) {
     if (!pWorkspace)
         return;
 
     if (pWorkspace->type() == Workspace::eWorkspaceType::SPECIAL) {
         if (m_activeSpecialWorkspace != pWorkspace) {
             LOG(Log::DEBUG, "changeworkspace on special, togglespecialworkspace to {}", pWorkspace->addressableName());
-            setSpecialWorkspace(pWorkspace, noFocus);
+            setSpecialWorkspace(pWorkspace, flag);
         }
         return;
     }
@@ -1419,7 +1419,7 @@ void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bo
 
     auto constraintGuard = g_pInputManager->pointerConstraints().suspend();
 
-    if (!internal) {
+    if (!(flag & WORKSPACE_CHANGE_INTERNAL)) {
         g_pInputManager->m_emptyFocusCursorSet = false;
         g_pInputManager->releaseAllMouseButtons();
     }
@@ -1434,7 +1434,7 @@ void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bo
 
     pWorkspace->setVisible(true);
 
-    if (!internal) {
+    if (!(flag & WORKSPACE_CHANGE_INTERNAL)) {
         const auto NEW_ID     = pWorkspace->numberedID();
         const auto OLD_ID     = POLDWORKSPACE ? POLDWORKSPACE->numberedID() : std::nullopt;
         const auto ANIMTOLEFT = NEW_ID && OLD_ID && (shouldWraparound(*NEW_ID, *OLD_ID) ^ (*NEW_ID > *OLD_ID));
@@ -1449,7 +1449,7 @@ void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bo
                 w->layoutTarget()->assignToSpace(pWorkspace->space());
         }
 
-        if (!noFocus && !Desktop::focusState()->monitor()->m_activeSpecialWorkspace &&
+        if (!(flag & WORKSPACE_CHANGE_NO_FOCUS) && !Desktop::focusState()->monitor()->m_activeSpecialWorkspace &&
             !(Desktop::focusState()->window() && (Desktop::focusState()->window()->m_state & WINDOW_STATE_PINNED) && Desktop::focusState()->window()->m_monitor == m_self)) {
             static auto PFOLLOWMOUSE = CConfigValue<Config::INTEGER>("input:follow_mouse");
 
@@ -1464,15 +1464,18 @@ void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bo
                     pWindow = pWorkspace->getFocusCandidate();
             }
 
-            Desktop::focusState()->fullWindowFocus(pWindow, Desktop::FOCUS_REASON_WORKSPACE_CHANGE);
+            Desktop::focusState()->fullWindowFocus(pWindow,
+                                                   (flag & WORKSPACE_CHANGE_WINDOW_FOCUS_CHANGE) ?
+                                                       static_cast<Desktop::eFocusReason>(Desktop::FOCUS_REASON_WORKSPACE_CHANGE | Desktop::FOCUS_REASON_SWITCH_TO_WINDOW_HARD) :
+                                                       Desktop::FOCUS_REASON_WORKSPACE_CHANGE);
         }
 
-        if (!noMouseMove)
+        if (!(flag & WORKSPACE_CHANGE_NO_MOUSE_MOVE))
             g_pInputManager->simulateMouseMovement();
 
         g_layoutManager->recalculateMonitor(m_self.lock(), Layout::CLayoutManager::RECALCULATE_MONITOR_REASON_WORKSPACE_CHANGE);
 
-        if (!noFocus) {
+        if (!(flag & WORKSPACE_CHANGE_NO_FOCUS)) {
             IPC::Socket2::sock()->postEvent({"workspace", pWorkspace->addressableName()});
             IPC::Socket2::sock()->postEvent({"workspacev2", std::format("{},{}", pWorkspace->addressableName(), pWorkspace->displayName())});
             Event::bus()->m_events.workspace.active.emit(pWorkspace);
@@ -1517,7 +1520,7 @@ void CMonitor::setSpecialWorkspaceVisualState(bool active) {
     *m_specialBlur = active && *PBLURSPECIAL && *PBLUR ? 1.F : 0.F;
 }
 
-void CMonitor::setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, bool noFocus) {
+void CMonitor::setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, eWorkspaceChangeProps flag) {
     if (m_activeSpecialWorkspace == pWorkspace)
         return;
 
@@ -1550,10 +1553,14 @@ void CMonitor::setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, bool noFocus)
 
         g_layoutManager->recalculateMonitor(m_self.lock(), Layout::CLayoutManager::RECALCULATE_MONITOR_REASON_TOGGLE_SPECIAL_WORKSPACE);
 
-        if (!(noFocus && Desktop::focusState()->monitor() != m_self) &&
+        if (!((flag & WORKSPACE_CHANGE_NO_FOCUS) && Desktop::focusState()->monitor() != m_self) &&
             !(Desktop::focusState()->window() && (Desktop::focusState()->window()->m_state & WINDOW_STATE_PINNED) && Desktop::focusState()->window()->m_monitor == m_self)) {
             if (const auto PLAST = m_activeWorkspace->getLastFocusedWindow(); PLAST)
-                Desktop::focusState()->fullWindowFocus(PLAST, Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE);
+                Desktop::focusState()->fullWindowFocus(
+                    PLAST,
+                    (flag & WORKSPACE_CHANGE_WINDOW_FOCUS_CHANGE) ?
+                        static_cast<Desktop::eFocusReason>(Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE | Desktop::FOCUS_REASON_SWITCH_TO_WINDOW_HARD) :
+                        Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE);
             else
                 g_pInputManager->refocus();
         }
@@ -1584,7 +1591,7 @@ void CMonitor::setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, bool noFocus)
         PMONITOR->m_activeSpecialWorkspace.reset();
         g_layoutManager->recalculateMonitor(PMONITOR, Layout::CLayoutManager::RECALCULATE_MONITOR_REASON_TOGGLE_SPECIAL_WORKSPACE);
         g_pHyprRenderer->damageMonitor(PMONITOR);
-        if (noFocus &&
+        if ((flag & WORKSPACE_CHANGE_NO_FOCUS) &&
             (Desktop::focusState()->monitor() == PMONITOR &&
              !(Desktop::focusState()->window() && (Desktop::focusState()->window()->m_state & WINDOW_STATE_PINNED) && Desktop::focusState()->window()->m_monitor == PMONITOR))) {
             // leave focus behind
@@ -1658,12 +1665,16 @@ void CMonitor::setSpecialWorkspace(const PHLWORKSPACE& pWorkspace, bool noFocus)
 
     g_layoutManager->recalculateMonitor(m_self.lock(), Layout::CLayoutManager::RECALCULATE_MONITOR_REASON_TOGGLE_SPECIAL_WORKSPACE);
 
-    if (!noFocus ||
+    if (!(flag & WORKSPACE_CHANGE_NO_FOCUS) ||
         (Desktop::focusState()->monitor() == m_self &&
          !(Desktop::focusState()->window() && (Desktop::focusState()->window()->m_state & WINDOW_STATE_PINNED) && Desktop::focusState()->window()->m_monitor == m_self))) {
         // focus the workspace we just moved
         if (const auto PLAST = pWorkspace->getLastFocusedWindow(); PLAST)
-            Desktop::focusState()->fullWindowFocus(PLAST, Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE);
+            Desktop::focusState()->fullWindowFocus(
+                PLAST,
+                (flag & WORKSPACE_CHANGE_WINDOW_FOCUS_CHANGE) ?
+                    static_cast<Desktop::eFocusReason>(Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE | Desktop::FOCUS_REASON_SWITCH_TO_WINDOW_HARD) :
+                    Desktop::FOCUS_REASON_TOGGLE_SPECIAL_WORKSPACE);
         else
             g_pInputManager->refocus();
     }
