@@ -156,13 +156,17 @@ easy IPC, much more QoL stuff than other compositors and more...
   https://github.com/kan-linux/Hyprland/tree/main, track [upstream Hyprland project](https://github.com/hyprwm/Hyprland).
 
 - kan
-  https://github.com/kan-linux/Hyprland/tree/kan, the default branch, development branch
+  https://github.com/kan-linux/Hyprland/tree/kan, the default branch, **this is development branch**
+
+
+- kan-v0.3.2
+  https://github.com/kan-linux/Hyprland/tree/kan-v0.3.2, the released branch in Kan-Linux v0.3.2
 
 - kan-v0.3.3
   https://github.com/kan-linux/Hyprland/tree/kan-v0.3.3, the released branch in Kan-Linux v0.3.3
 
-- kan-v0.3.2
-  https://github.com/kan-linux/Hyprland/tree/kan-v0.3.2, the released branch in Kan-Linux v0.3.2
+- kan-v0.3.6
+  https://github.com/kan-linux/Hyprland/tree/kan-v0.3.6, the released branch in Kan-Linux v0.3.6
 
 - pr_to_upstream_2
   https://github.com/kan-linux/Hyprland/tree/pr_to_upstream_2, the second PR to upstream
