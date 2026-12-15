@@ -144,6 +144,7 @@ void CWindow::attachBackendListeners() {
     m_backendListeners.destroy           = m_backend->m_events.destroy.listen([this] { destroyWindow(); });
     m_backendListeners.surfaceChanged    = m_backend->m_events.surfaceChanged.listen([this](const auto& surface) { onSurfaceChanged(surface); });
     m_backendListeners.metadataChanged   = m_backend->m_events.metadataChanged.listen([this](const auto& metadata) { onUpdateMeta(metadata); });
+    m_backendListeners.traitsChanged     = m_backend->m_events.traitsChanged.listen([this] { onUpdateTraits(); });
     m_backendListeners.stateRequest      = m_backend->m_events.stateRequest.listen([this](const auto& request) { onUpdateState(request); });
     m_backendListeners.configureRequest  = m_backend->m_events.configureRequest.listen([this](const auto& box) { onConfigureRequest(box); });
     m_backendListeners.geometryChanged   = m_backend->m_events.geometryChanged.listen([this](const auto& box) { onGeometryChanged(box); });
@@ -467,6 +468,7 @@ void CWindow::moveToWorkspace(PHLWORKSPACE pWorkspace) {
     m_workspace = pWorkspace;
     m_presentation->animateWorkspaceMove(OLDWORKSPACE, WASVISIBLE);
     updateFullscreenInputState();
+    updateSuspended();
     m_presentation->setFullscreenAlpha(isBlockedByFullscreen() ? 0.F : 1.F);
 
     m_presentation->setAnimationsToMove();
@@ -725,6 +727,17 @@ void CWindow::setSuspended(bool suspend) {
         m_suspended = suspend;
 }
 
+void CWindow::updateSuspended() {
+    if (!mapped())
+        return;
+
+    setSuspended(isHidden() || !m_workspace || !m_workspace->visible());
+}
+
+bool CWindow::isSuspended() const {
+    return m_suspended;
+}
+
 bool CWindow::clampWindowSize(const std::optional<Vector2D> minSize, const std::optional<Vector2D> maxSize) {
     return m_target->clampWindowSize(minSize, maxSize);
 }
@@ -939,6 +952,10 @@ void CWindow::onUpdateMeta(const SBackendMetadata& metadata) {
     }
 }
 
+void CWindow::onUpdateTraits() {
+    m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_CSD);
+}
+
 void CWindow::onSurfaceChanged(SP<CWLSurfaceResource> surface) {
     if (surface && !m_wlSurface->resource())
         m_wlSurface->assign(surface, m_self.lock());
@@ -963,7 +980,6 @@ void CWindow::onConfigureRequest(const CBox& box) {
     if (!m_target->floating() || Fullscreen::controller()->isFullscreen(m_self.lock()) || g_layoutManager->dragController()->target() == layoutTarget() ||
         m_requestSuppression.x11ConfigureRequest) {
         sendWindowSize(true);
-        g_pInputManager->refocus();
         g_pHyprRenderer->damageWindow(m_self.lock());
         return;
     }
@@ -1376,10 +1392,7 @@ void CWindow::mapWindow() {
             target = State::Workspace::resolver()->getWorkspaceTargetFromString(joined);
 
         if (target.valid()) {
-            auto pWorkspace = State::Workspace::state()->find(target);
-
-            if (!pWorkspace)
-                pWorkspace = State::Workspace::state()->create(target, m_monitor.lock(), false);
+            auto pWorkspace = State::Workspace::state()->findOrCreate(target, m_monitor.lock(), false);
 
             if (!pWorkspace) {
                 LOG(Log::ERR, "Failed to create requested workspace {}", joined);

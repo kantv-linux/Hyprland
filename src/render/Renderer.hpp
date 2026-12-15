@@ -133,6 +133,7 @@ namespace Render {
         virtual SRenderResult               endRender(const std::function<void()>& renderingDoneCallback = {}) = 0;
         virtual void                        submitImplicitSync()                                               = 0;
         virtual void                        abortRender();
+        virtual void                        syncPendingBufferUses();
         CRenderContext&                     context();
 
         NColorManagement::PImageDescription workBufferImageDescription(CRenderContext& ctx);
@@ -343,6 +344,13 @@ namespace Render {
 
       private:
         bool m_renderingMonitor = false;
+
+        struct {
+            CHyprSignalListener keyboardKey;
+            CHyprSignalListener mouseMove;
+            CHyprSignalListener monitorFocused;
+            CHyprSignalListener windowUpdateRules;
+        } m_listeners;
 
         bool shouldRenderWindowInScene(PHLWINDOW window, PHLMONITOR monitor, PHLWORKSPACE workspace, eSceneMode mode);
         void renderMonitorBackground(CRenderContext& ctx, PHLMONITOR pMonitor, const Time::steady_tp& time, PHLWORKSPACE workspace, eSceneMode mode);

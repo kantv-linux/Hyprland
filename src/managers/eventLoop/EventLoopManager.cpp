@@ -141,9 +141,16 @@ void CEventLoopManager::enterLoop() {
 
 void CEventLoopManager::onTimerFire() {
     const auto CPY = m_timers.timers;
-    for (auto const& t : CPY) {
-        if (t.strongRef() > 2 /* if it's 2, it was lost. Don't call it. */ && t->passed() && !t->cancelled())
-            t->call(t);
+    for (auto const& wt : CPY) {
+        const auto t = wt.lock();
+        if (!t || !t->passed() || t->cancelled())
+            continue;
+
+        // removed by an earlier callback in this pass
+        if (!std::ranges::contains(m_timers.timers, t))
+            continue;
+
+        t->call(t);
     }
 
     scheduleRecalc();
@@ -159,7 +166,7 @@ void CEventLoopManager::addTimer(SP<CEventLoopTimer> timer) {
 void CEventLoopManager::removeTimer(SP<CEventLoopTimer> timer) {
     if (!std::ranges::contains(m_timers.timers, timer))
         return;
-    std::erase_if(m_timers.timers, [timer](const auto& t) { return timer == t; });
+    std::erase_if(m_timers.timers, [&timer](const auto& t) { return t == timer; });
     scheduleRecalc();
 }
 
@@ -192,11 +199,15 @@ void CEventLoopManager::nudgeTimers() {
     m_timers.recalcScheduled = false;
 
     // remove timers that have gone missing
-    std::erase_if(m_timers.timers, [](const auto& t) { return t.strongRef() <= 1; });
+    std::erase_if(m_timers.timers, [](const auto& t) { return t.expired(); });
 
     long nextTimerUs = 10L * 1000 * 1000; // 10s
 
-    for (auto const& t : m_timers.timers) {
+    for (auto const& wt : m_timers.timers) {
+        const auto t = wt.lock();
+        if (!t)
+            continue;
+
         if (auto const& µs = t->leftUs(); µs < nextTimerUs)
             nextTimerUs = µs;
     }
@@ -224,13 +235,25 @@ uint64_t CEventLoopManager::doLater(const std::function<void()>& fn) {
         m_wayland.loop,
         [](void* data) {
             auto IDLE = sc<CEventLoopManager::SIdleData*>(data);
-            auto fns  = std::move(IDLE->fns);
-            IDLE->fns.clear();
+            auto fns  = std::move(IDLE->spareFns);
+            fns.swap(IDLE->fns);
             IDLE->eventSource = nullptr;
+
+            // expose the running batch, so removeDoLater can cancel its entries
+            const auto PREVRUNNING = std::exchange(IDLE->running, &fns);
+
             for (auto& f : fns) {
-                if (f.second)
-                    f.second();
+                // take the fn out, so removeDoLater can't destroy it mid-call
+                const auto FN = std::exchange(f.second, nullptr);
+                if (FN)
+                    FN();
             }
+
+            IDLE->running = PREVRUNNING;
+
+            // keep the buffer so the next batch doesn't have to allocate it again
+            fns.clear();
+            IDLE->spareFns.swap(fns);
         },
         &m_idle);
 
@@ -239,6 +262,13 @@ uint64_t CEventLoopManager::doLater(const std::function<void()>& fn) {
 
 void CEventLoopManager::removeDoLater(uint64_t seq) {
     std::erase_if(m_idle.fns, [&seq](const auto& e) { return e.first == seq; });
+
+    if (m_idle.running) {
+        for (auto& [s, fn] : *m_idle.running) {
+            if (s == seq)
+                fn = nullptr;
+        }
+    }
 
     if (m_idle.fns.empty() && m_idle.eventSource) {
         wl_event_source_remove(m_idle.eventSource);

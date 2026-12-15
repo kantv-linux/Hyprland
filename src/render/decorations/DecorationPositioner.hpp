@@ -5,6 +5,7 @@
 #include <map>
 #include "../../helpers/math/Math.hpp"
 #include "../../desktop/DesktopTypes.hpp"
+#include "../../helpers/signal/Signal.hpp"
 
 class IHyprWindowDecoration;
 
@@ -12,6 +13,9 @@ enum eDecorationPositioningPolicy : uint8_t {
     DECORATION_POSITION_ABSOLUTE = 0, /* Decoration wants absolute positioning */
     DECORATION_POSITION_STICKY,       /* Decoration is stuck to some edge of a window */
 };
+
+// decorations with a higher priority sit inside the border
+constexpr uint32_t DECORATION_PRIORITY_BORDER = 10000;
 
 enum eDecorationEdges : uint8_t {
     DECORATION_EDGE_TOP    = 1 << 0,
@@ -68,6 +72,7 @@ class CDecorationPositioner {
     SBoxExtents getWindowDecorationReserved(PHLWINDOWREF pWindow);
     SBoxExtents getWindowDecorationExtents(PHLWINDOWREF pWindow, bool inputOnly = false);
     CBox        getBoxWithIncludedDecos(PHLWINDOW pWindow);
+    CBox        getLocalBoxWithIncludedDecos(PHLWINDOW pWindow);
     void        repositionDeco(IHyprWindowDecoration* deco);
     CBox        getWindowDecorationBox(IHyprWindowDecoration* deco);
     void        forceRecalcFor(PHLWINDOW pWindow);
@@ -100,6 +105,11 @@ class CDecorationPositioner {
     void                                onWindowUnmap(PHLWINDOW pWindow);
     void                                onWindowMap(PHLWINDOW pWindow);
     void                                sanitizeDatas();
+
+    struct {
+        CHyprSignalListener windowClose;
+        CHyprSignalListener windowOpen;
+    } m_listeners;
 };
 
 inline UP<CDecorationPositioner> g_pDecorationPositioner;

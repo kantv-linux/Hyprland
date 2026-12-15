@@ -72,7 +72,9 @@ extern "C" {
 #include "SpecialWorkspaceGestures.hpp"
 #include "XWaylandSelection.hpp"
 #include "XWaylandPointer.hpp"
+#include "XWaylandMotifHints.hpp"
 #include "FractionalSubsurface.hpp"
+#include "PrimarySelection.hpp"
 
 // Do NOT change this function.
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
@@ -2273,7 +2275,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     SpecialWorkspaceGestures::registerFunctions();
     XWaylandSelection::registerFunctions();
     XWaylandPointer::registerFunctions();
+    XWaylandMotifHints::registerFunctions();
     FractionalSubsurface::registerFunctions();
+    PrimarySelection::registerFunctions();
 
     // init mouse
     g_mouse = CTestMouse::create(false);
@@ -2286,6 +2290,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     // init keyboard2
     g_keyboard2 = CTestKeyboard::create(false);
     g_pInputManager->newKeyboard(g_keyboard2);
+    g_pInputManager->updateCapabilities();
 
     return {"hyprtestplugin", "hyprtestplugin", "Vaxry", "1.0"};
 }

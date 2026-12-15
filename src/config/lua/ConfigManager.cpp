@@ -1,5 +1,6 @@
 #include "ConfigManager.hpp"
 #include "LuaCaller.hpp"
+#include "LuaToolkit.hpp"
 #include "../../desktop/view/window/WindowPresentation.hpp"
 #include "LuaBindings.hpp"
 #include "DefaultConfig.hpp"
@@ -32,6 +33,7 @@
 #include "../../managers/input/InputManager.hpp"
 #include "../../keybinds/Manager.hpp"
 #include "../../output/Monitor.hpp"
+#include "../../state/MonitorState.hpp"
 #include "../../layout/space/Space.hpp"
 #include "../../layout/supplementary/WorkspaceAlgoMatcher.hpp"
 #include "../../render/Renderer.hpp"
@@ -423,10 +425,13 @@ CConfigManager::CConfigManager() : m_mainConfigPath(Supplementary::Jeremy::getMa
 }
 
 CConfigManager::~CConfigManager() {
+    // decorations hold event subscriptions
+    clearLuaDecorationProviders();
     m_eventHandler.reset();
 
     cleanTimers();
     clearLuaLayoutProviders();
+    m_toolkit.reset();
 
     if (m_luaStateLifetime)
         m_luaStateLifetime->state = nullptr;
@@ -472,10 +477,15 @@ void CConfigManager::cleanTimers() {
 }
 
 void CConfigManager::reinitLuaState() {
+    // decorations hold event subscriptions
+    clearLuaDecorationProviders();
     m_eventHandler.reset();
 
     cleanTimers();
     clearLuaLayoutProviders();
+
+    // toolkit bindings have to retire before lua_close
+    m_toolkit.reset();
 
     if (m_luaStateLifetime)
         m_luaStateLifetime->state = nullptr;
@@ -527,6 +537,8 @@ void CConfigManager::reinitLuaState() {
         lua_setglobal(m_lua, "require"); // safe require as `require`
     } else
         lua_pop(m_lua, 1);
+
+    m_toolkit = makeUnique<CLuaToolkit>(m_lua, *m_caller, [this](std::string&& e) { addError(std::move(e)); });
 
     Bindings::registerBindings(m_lua, this);
 
@@ -679,6 +691,7 @@ void CConfigManager::reload() {
     g_pTrackpadGestures->clearGestures();
     cleanTimers();
     clearLuaLayoutProviders();
+    clearLuaDecorationProviders();
     clearDeprecations();
     m_luaWindowRules.clear();
     m_luaLayerRules.clear();
@@ -787,6 +800,14 @@ void CConfigManager::postConfigReload() {
         Config::monitorRuleMgr()->scheduleReload();
         Config::monitorRuleMgr()->ensureMonitorStatus();
         Config::monitorRuleMgr()->ensureVRR();
+
+        // splash options can change without a monitor rule change, re-render it lazily
+        for (const auto& m : State::monitorState()->allMonitors()) {
+            if (!m)
+                continue;
+
+            m->m_splash.reset();
+        }
     }
 
 #ifndef NO_XWAYLAND
@@ -822,7 +843,7 @@ void CConfigManager::postConfigReload() {
     Config::Supplementary::refresher()->scheduleRefresh(Supplementary::REFRESH_ALL);
 
     Event::bus()->m_events.config.reloaded.emit();
-    if (IPC::Socket2::sock())
+    if (!g_pCompositor->m_onlyConfigVerification && IPC::Socket2::sock())
         IPC::Socket2::sock()->postEvent({"configreloaded", ""});
 }
 
@@ -1089,7 +1110,7 @@ std::expected<void, std::string> CConfigManager::generateDefaultConfig(const std
         ofs << EXAMPLE_CONFIG_LUA;
     } else {
         std::string n = std::string{EXAMPLE_CONFIG_LUA};
-        replaceInString(n, "\nlocal menu        = \"hyprlauncher\"\n", "\nlocal menu        = \"hyprland-run\"\n");
+        replaceInString(n, std::string{SAFE_MODE_MENU_FROM}, std::string{SAFE_MODE_MENU_TO});
         ofs << n;
     }
 

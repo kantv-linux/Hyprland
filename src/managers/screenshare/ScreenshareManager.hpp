@@ -193,18 +193,20 @@ namespace Screenshare {
         bool                    m_isFirst       = false;
 
         //
-        void copy();
-        bool copyDmabuf();
-        bool copyShm();
-        bool beginCopy(SP<Render::IFramebuffer> framebuffer = nullptr);
+        void      copy();
+        bool      copyDmabuf();
+        bool      copyShm();
+        bool      beginCopy(SP<Render::IFramebuffer> framebuffer = nullptr);
 
-        void render(Render::CRenderContext& ctx);
-        void renderMonitor(Render::CRenderContext& ctx);
-        void renderMonitorRegion(Render::CRenderContext& ctx);
-        void renderWindow(Render::CRenderContext& ctx);
-        void renderWorkspace(Render::CRenderContext& ctx);
+        void      render(Render::CRenderContext& ctx);
+        void      renderMonitor(Render::CRenderContext& ctx);
+        void      renderMonitorRegion(Render::CRenderContext& ctx);
+        void      renderWindow(Render::CRenderContext& ctx);
+        void      renderWorkspace(Render::CRenderContext& ctx);
 
-        void storeTempFB();
+        void      storeTempFB();
+
+        PHLWINDOW scanoutSource() const;
 
         friend class CScreenshareManager;
         friend class CScreenshareSession;
@@ -243,6 +245,7 @@ namespace Screenshare {
         void                    onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared = true);
         bool                    isOutputBeingSSd(PHLMONITOR monitor);
         bool                    isOutputDSBlocked(PHLMONITOR monitor);
+        bool                    isOutputBeingCaptured(PHLMONITOR monitor);
         bool                    outputNeedsCopyFB(PHLMONITOR monitor);
         SOutputCopyFBState      outputCopyFBState(PHLMONITOR monitor);
         bool                    needsWorkspaceCaptureSnapshot(PHLWINDOW window) const;
@@ -251,6 +254,8 @@ namespace Screenshare {
         std::vector<WP<CScreenshareSession>> m_sessions;
         std::vector<WP<CCursorshareSession>> m_cursorSessions;
         std::vector<WP<CScreenshareFrame>>   m_pendingFrames;
+
+        bool                                 isOutputCapturing(PHLMONITOR monitor, const std::function<bool(eScreenshareType)>& matchesType);
 
         struct SManagedSession {
             SManagedSession(UP<CScreenshareSession>&& session);

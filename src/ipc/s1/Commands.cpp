@@ -4,11 +4,14 @@
 #include "../../desktop/view/window/WindowPresentation.hpp"
 #include "../../desktop/view/window/WindowSwallowController.hpp"
 #include "../../output/Monitor.hpp"
+#include "../../output/MonitorScale.hpp"
 #include "../../pointer/PointerManager.hpp"
+#include "../../render/decorations/CHyprBorderDecoration.hpp"
 #include "workspace/AbstractWorkspace.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -125,6 +128,24 @@ static std::string availableModesForOutput(PHLMONITOR pMonitor, eHyprCtlOutputFo
     return result;
 }
 
+static std::string availableScalesForOutput(const Vector2D& pixelSize, eHyprCtlOutputFormat format) {
+    std::string result;
+    for (float scale : Monitor::availableScales(pixelSize)) {
+        if (!result.empty())
+            result += ", ";
+
+        if (format == FORMAT_NORMAL) {
+            const float rounded = std::round(scale * 100.0) / 100.0;
+            if (Monitor::cleanScale(pixelSize, rounded) == scale)
+                scale = rounded;
+        }
+
+        result += std::format("{}", scale);
+    }
+
+    return result;
+}
+
 const std::array<const char*, Monitor::CMonitor::SC_CHECKS_COUNT> SOLITARY_REASONS_JSON = {
     "\"UNKNOWN\"",   "\"NOTIFICATION\"", "\"LOCK\"",      "\"WORKSPACE\"", "\"WINDOWED\"", "\"DND\"",        "\"SPECIAL\"",  "\"ALPHA\"",       "\"OFFSET\"",
     "\"CANDIDATE\"", "\"OPAQUE\"",       "\"TRANSFORM\"", "\"OVERLAYS\"",  "\"FLOAT\"",    "\"WORKSPACES\"", "\"SURFACES\"", "\"CONFIGERROR\"", "\"FADEOUT\"",
@@ -157,12 +178,12 @@ std::string CCommandFormatter::getSolitaryBlockedReason(PHLMONITOR m, eHyprCtlOu
 
 const std::array<const char*, Monitor::CMonitor::DS_CHECKS_COUNT> DS_REASONS_JSON = {
     "\"UNKNOWN\"",   "\"USER\"",    "\"WINDOWED\"",  "\"CONTENT\"", "\"MIRROR\"", "\"RECORD\"", "\"SW\"",
-    "\"CANDIDATE\"", "\"SURFACE\"", "\"TRANSFORM\"", "\"DMA\"",     "\"FAILED\"", "\"CM\"",
+    "\"CANDIDATE\"", "\"SURFACE\"", "\"TRANSFORM\"", "\"DMA\"",     "\"FAILED\"", "\"CM\"",     "\"NO_SCREEN_SHARE\"",
 };
 
 const std::array<const char*, Monitor::CMonitor::DS_CHECKS_COUNT> DS_REASONS_TEXT = {
     "unknown reason",    "user settings",   "windowed mode",           "content type",   "monitor mirrors",   "screen record/screenshot", "software renders/cursors",
-    "missing candidate", "invalid surface", "surface transformations", "invalid buffer", "activation failed", "color management",
+    "missing candidate", "invalid surface", "surface transformations", "invalid buffer", "activation failed", "color management",         "no_screen_share active",
 };
 
 std::string CCommandFormatter::getDSBlockedReason(PHLMONITOR m, eHyprCtlOutputFormat format) {
@@ -218,6 +239,8 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
     static auto tf = [](bool t) -> const char* { return t ? "true" : "false"; };
     static auto yn = [](bool t) -> const char* { return t ? "yes" : "no"; };
 
+    const auto  scales = m->m_enabled ? availableScalesForOutput(m->m_pixelSize, format) : "";
+
     if (format == eHyprCtlOutputFormat::FORMAT_JSON) {
 
         result += std::format(
@@ -247,6 +270,7 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
     }},
     "reserved": [{}, {}, {}, {}],
     "scale": {},
+    "availableScales": [{}],
     "transform": {},
     "focused": {},
     "dpmsStatus": {},
@@ -302,6 +326,7 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
             sc<int>(m->m_reservedArea.right()),
             sc<int>(m->m_reservedArea.bottom()),
             m->m_scale,
+            scales,
             sc<int>(m->m_transform),
             tf(m == Desktop::focusState()->monitor()),
             tf(m->m_dpmsStatus),
@@ -326,7 +351,7 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
     } else {
         result += std::format(
             "Monitor {} (ID {}):\n\t{}x{}@{:.5f} at {}x{}\n\tdescription: {}\n\tmake: {}\n\tmodel: {}\n\tphysical size (mm): {}x{}\n\tserial: {}\n\tactive workspace: {} ({})\n\t"
-            "special workspace: {} ({})\n\treserved: {} {} {} {}\n\tscale: {}\n\ttransform: {}\n\tfocused: {}\n\t"
+            "special workspace: {} ({})\n\treserved: {} {} {} {}\n\tscale: {}\n\tavailableScales: {}\n\ttransform: {}\n\tfocused: {}\n\t"
             "dpmsStatus: {}\n\tvrr: {}\n\tsolitary: {:x}\n\tsolitaryBlockedBy: {}\n\tactivelyTearing: {}\n\ttearingBlockedBy: {}\n\tdirectScanoutTo: "
             "{:x}\n\tdirectScanoutBlockedBy: {}\n\tdisabled: "
             "{}\n\tcurrentFormat: {}\n\tmirrorOf: "
@@ -351,6 +376,7 @@ std::string CCommandFormatter::getMonitorData(PHLMONITOR m, eHyprCtlOutputFormat
             sc<int>(m->m_reservedArea.right()),
             sc<int>(m->m_reservedArea.bottom()),
             m->m_scale,
+            scales,
             sc<int>(m->m_transform),
             yn(m == Desktop::focusState()->monitor()),
             sc<int>(m->m_dpmsStatus),
@@ -459,6 +485,7 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
     "address": "0x{:x}",
     "mapped": {},
     "hidden": {},
+    "suspended": {},
     "visible": {},
     "acceptsInput": {},
     "at": [{}, {}],
@@ -491,9 +518,11 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
     "xdgDescription": "{}",
     "contentType": "{}",
     "tearingHint": {},
+    "csd": {},
     "stableId": "{:x}"
 }},)#",
-            rc<uintptr_t>(w.get()), (w->mapped() ? "true" : "false"), (w->isHidden() ? "true" : "false"), (VISIBLE ? "true" : "false"), (w->acceptsInput() ? "true" : "false"),
+            rc<uintptr_t>(w.get()), (w->mapped() ? "true" : "false"), (w->isHidden() ? "true" : "false"), (w->isSuspended() ? "true" : "false"), (VISIBLE ? "true" : "false"),
+            (w->acceptsInput() ? "true" : "false"),
             sc<int>(w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL).x),
             sc<int>(w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL).y),
             sc<int>(w->size(Desktop::View::IGeometric::GEOMETRIC_GOAL).x),
@@ -518,21 +547,24 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
             escapeJSONStrings(METADATA.tag.value_or("")),
             escapeJSONStrings(METADATA.description.value_or("")),
             escapeJSONStrings(NContentType::toString(w->getContentType())), ((w->m_hints & Desktop::View::WINDOW_HINT_TEAR) ? "true" : "false"),
+            (w->backend().traits().csd ? "true" : "false"),
             w->metadata().stableID());
     } else {
         return std::format(
-            "Window {:x} -> {}:\n\tmapped: {}\n\thidden: {}\n\tvisible: {}\n\tacceptsInput: {}\n\tat: {},{}\n\tsize: {},{}\n\tworkspace: {} ({})\n\tfloating: {}\n\tmonitor: "
+            "Window {:x} -> {}:\n\tmapped: {}\n\thidden: {}\n\tsuspended: {}\n\tvisible: {}\n\tacceptsInput: {}\n\tat: {},{}\n\tsize: {},{}\n\tworkspace: {} ({})\n\tfloating: "
+            "{}\n\tmonitor: "
             "{}\n\tclass: {}\n\ttitle: "
             "{}\n\tinitialClass: {}\n\tinitialTitle: {}\n\tpid: "
             "{}\n\txwayland: {}\n\tpinned: {}\n\tpinFullscreened: "
             "{}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tfullscreenHandler: {}\n\tallowedOverFullscreen: {}\n\tgrouped: {}\n\ttags: {}\n\tswallowing: {:x}\n\tfocusHistoryID: "
             "{}\n\tinhibitingIdle: "
             "{}\n\txdgTag: "
-            "{}\n\txdgDescription: {}\n\tcontentType: {}\n\ttearingHint: {}\n\tstableID: {:x}\n\n",
+            "{}\n\txdgDescription: {}\n\tcontentType: {}\n\ttearingHint: {}\n\tcsd: {}\n\tstableID: {:x}\n\n",
             rc<uintptr_t>(w.get()),
             w->metadata().title(),
             sc<int>(w->mapped()),
             sc<int>(w->isHidden()),
+            sc<int>(w->isSuspended()),
             sc<int>(VISIBLE),
             sc<int>(w->acceptsInput()),
             sc<int>(w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL).x),
@@ -563,6 +595,7 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
             METADATA.description.value_or(""),
             NContentType::toString(w->getContentType()),
             sc<int>(sc<bool>(w->m_hints & Desktop::View::WINDOW_HINT_TEAR)),
+            sc<int>(w->backend().traits().csd),
             w->metadata().stableID());
     }
 }
@@ -697,13 +730,13 @@ static std::string getWorkspaceRuleData(const Config::CWorkspaceRule& r, eHyprCt
 
 static std::string activeWorkspaceRequest(eHyprCtlOutputFormat format, std::string request) {
     if (!Desktop::focusState()->monitor())
-        return "unsafe state";
+        return format == eHyprCtlOutputFormat::FORMAT_JSON ? "{}" : "unsafe state";
 
     std::string result = "";
     auto        w      = Desktop::focusState()->monitor()->m_activeWorkspace;
 
     if (!valid(w))
-        return "internal error";
+        return format == eHyprCtlOutputFormat::FORMAT_JSON ? "{}" : "internal error";
 
     return CCommandFormatter::getWorkspaceData(w, format);
 }
@@ -1580,44 +1613,11 @@ static std::string dispatchGetProp(eHyprCtlOutputFormat format, std::string requ
     };
 
     auto borderColorToString = [&](bool active) -> std::string {
-        static auto PACTIVECOL              = CConfigValue<Config::IComplexConfigValue>("general:col.active_border");
-        static auto PINACTIVECOL            = CConfigValue<Config::IComplexConfigValue>("general:col.inactive_border");
-        static auto PNOGROUPACTIVECOL       = CConfigValue<Config::IComplexConfigValue>("general:col.nogroup_border_active");
-        static auto PNOGROUPINACTIVECOL     = CConfigValue<Config::IComplexConfigValue>("general:col.nogroup_border");
-        static auto PGROUPACTIVECOL         = CConfigValue<Config::IComplexConfigValue>("group:col.border_active");
-        static auto PGROUPINACTIVECOL       = CConfigValue<Config::IComplexConfigValue>("group:col.border_inactive");
-        static auto PGROUPACTIVELOCKEDCOL   = CConfigValue<Config::IComplexConfigValue>("group:col.border_locked_active");
-        static auto PGROUPINACTIVELOCKEDCOL = CConfigValue<Config::IComplexConfigValue>("group:col.border_locked_inactive");
-
-        const bool  GROUPLOCKED = PWINDOW->grouping().group() ? PWINDOW->grouping().group()->locked() : false;
-
-        if (active) {
-            auto* const       ACTIVECOL            = (Config::CGradientValueData*)(PACTIVECOL.ptr());
-            auto* const       NOGROUPACTIVECOL     = (Config::CGradientValueData*)(PNOGROUPACTIVECOL.ptr());
-            auto* const       GROUPACTIVECOL       = (Config::CGradientValueData*)(PGROUPACTIVECOL.ptr());
-            auto* const       GROUPACTIVELOCKEDCOL = (Config::CGradientValueData*)(PGROUPACTIVELOCKEDCOL.ptr());
-            const auto* const ACTIVECOLOR          = !PWINDOW->grouping().group() ? (!(PWINDOW->grouping().rules() & Desktop::View::GROUP_DENY) ? ACTIVECOL : NOGROUPACTIVECOL) :
-                                                                                    (GROUPLOCKED ? GROUPACTIVELOCKEDCOL : GROUPACTIVECOL);
-
-            std::string       borderColorString = PWINDOW->m_ruleApplicator->activeBorderColor().valueOr(*ACTIVECOLOR).toString();
-            if (FORMNORM)
-                return borderColorString;
-            else
-                return std::format(R"({{"{}": "{}"}})", PROP, borderColorString);
-        } else {
-            auto* const       INACTIVECOL            = (Config::CGradientValueData*)(PINACTIVECOL.ptr());
-            auto* const       NOGROUPINACTIVECOL     = (Config::CGradientValueData*)(PNOGROUPINACTIVECOL.ptr());
-            auto* const       GROUPINACTIVECOL       = (Config::CGradientValueData*)(PGROUPINACTIVECOL.ptr());
-            auto* const       GROUPINACTIVELOCKEDCOL = (Config::CGradientValueData*)(PGROUPINACTIVELOCKEDCOL.ptr());
-            const auto* const INACTIVECOLOR = !PWINDOW->grouping().group() ? (!(PWINDOW->grouping().rules() & Desktop::View::GROUP_DENY) ? INACTIVECOL : NOGROUPINACTIVECOL) :
-                                                                             (GROUPLOCKED ? GROUPINACTIVELOCKEDCOL : GROUPINACTIVECOL);
-
-            std::string       borderColorString = PWINDOW->m_ruleApplicator->inactiveBorderColor().valueOr(*INACTIVECOLOR).toString();
-            if (FORMNORM)
-                return borderColorString;
-            else
-                return std::format(R"({{"{}": "{}"}})", PROP, borderColorString);
-        }
+        const auto borderColorString = CHyprBorderDecoration::colorFor(PWINDOW, active).toString();
+        if (FORMNORM)
+            return borderColorString;
+        else
+            return std::format(R"({{"{}": "{}"}})", PROP, borderColorString);
     };
 
     auto windowPropToString = [&](auto& prop) -> std::string {
@@ -2151,12 +2151,7 @@ void IPC::Socket1::refreshState() {
             monitor->m_blurFBDirty = true;
     }
 
-    for (const auto& window : Desktop::windowState()->windows()) {
-        if (!window->mapped() || !window->m_workspace || !window->m_workspace->visible())
-            continue;
-
-        Desktop::Rule::ruleEngine()->updateAllRules();
-    }
+    Desktop::Rule::ruleEngine()->updateAllRules();
 
     for (const auto& workspace : State::Workspace::state()->workspaces()) {
         if (!workspace)

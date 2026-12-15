@@ -88,6 +88,10 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submit(SFrame&
 
     LOG(Log::TRACE, "COutputCommitCoordinator: submit() with caps={}", m_monitor->m_name, sc<uint32_t>(CAPS));
 
+    // can't tear and modeset at the same time
+    if (frame.tearing && m_monitor->m_output->state->needsReconfig())
+        frame.tearing = false;
+
     if (!canSubmitAsync(frame))
         return submitSynchronously(std::move(frame));
 
@@ -193,7 +197,7 @@ void COutputCommitCoordinator::submitted(SFrame& frame, bool async) {
     if (!async && frame.kind == FRAME_COMPOSED)
         m_monitor->m_directScanoutIsActive = false;
 
-    if (!async && frame.kind == FRAME_COMPOSED && Screenshare::mgr())
+    if (!async && Screenshare::mgr())
         Screenshare::mgr()->onOutputCommit(m_monitor->m_self.lock(), frame.copyFBPrepared);
 }
 
@@ -201,7 +205,7 @@ void COutputCommitCoordinator::onPresented(uint64_t id, bool presented) {
     if (!ownsCommit(id))
         return;
 
-    if (presented && m_pending->kind == FRAME_COMPOSED && Screenshare::mgr())
+    if (presented && Screenshare::mgr())
         Screenshare::mgr()->onOutputCommit(m_monitor->m_self.lock(), m_pending->copyFBPrepared);
 
     if (!presented) {

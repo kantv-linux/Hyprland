@@ -71,6 +71,8 @@
 #include "i18n/Engine.hpp"
 #include "layout/LayoutManager.hpp"
 #include "event/EventBus.hpp"
+#include "hyprtoolkit/Host.hpp"
+#include "render/decorations/ToolkitDecorationController.hpp"
 
 #include <hyprutils/string/String.hpp>
 #include <hyprutils/string/VarList2.hpp>
@@ -137,8 +139,13 @@ void signalSplash(const char* msg) {
 static int handleCritSignal(int signo, void* data) {
     LOG(Log::DEBUG, "Hyprland received signal {}", signo);
 
-    if (signo == SIGTERM || signo == SIGINT || signo == SIGKILL)
+    if (signo == SIGTERM || signo == SIGINT || signo == SIGKILL) {
+        // run hyprland.shutdown hooks
+        if (!g_pCompositor->m_isShuttingDown)
+            Event::bus()->m_events.exit.emit();
+
         g_pCompositor->stopCompositor();
+    }
 
     return 0;
 }
@@ -571,6 +578,7 @@ void CCompositor::initAllSignals() {
 
                 for (auto const& m : State::monitorState()->monitors()) {
                     m->m_activeMonitorRule = {}; // rules were lost
+                    g_pHyprRenderer->damageMonitor(m);
                 }
 
                 Config::monitorRuleMgr()->scheduleReload();
@@ -602,9 +610,13 @@ void CCompositor::cleanEnvironment() {
 
     if (shouldManageSdEnv()) {
 #ifdef USES_SYSTEMD
-        if (m_sdSessionTarget)
-            // stopping hyprland-session doesn't wait for dependent services; this does
-            Config::Supplementary::executor()->spawn("systemctl --user stop graphical-session.target");
+        if (m_sdSessionTarget) {
+            // stopping hyprland-session doesn't wait for dependent services; this does.
+            // wait for it, so session services can exit before their wayland clients are destroyed,
+            // but don't let a stuck service block our exit
+            if (!Config::Supplementary::executor()->spawnRawSync("systemctl --user stop graphical-session.target", std::chrono::seconds(5)))
+                LOG(Log::WARN, "Timed out waiting for graphical-session.target to stop");
+        }
 #endif
         const auto CMD =
 #ifdef USES_SYSTEMD
@@ -686,12 +698,14 @@ void CCompositor::cleanup() {
     Debug::overlay().reset();
     IPC::Socket2::sock().reset();
     g_pSessionLockManager.reset();
+    Toolkit::host().reset();
     g_pHyprRenderer.reset();
     g_pProtocolManager.reset();
     g_pHyprOpenGL.reset();
     Render::g_pShaderLoader.reset();
     Keybinds::mgr().reset();
     Config::mgr().reset();
+    Toolkit::decorations().reset();
     g_layoutManager.reset();
     ErrorOverlay::overlay().reset();
     g_pXWaylandManager.reset();
@@ -755,10 +769,14 @@ void CCompositor::initManagers(eManagersInitStage stage) {
             // create executor
             Config::Supplementary::executor();
 
+            // focus history has to listen before lua does, so lua handlers see up-to-date history
+            Desktop::History::windowTracker();
+            Desktop::History::workspaceTracker();
+
             Config::mgr()->init();
 
             LOG(Log::DEBUG, "Creating the PointerManager!");
-            Pointer::mgr() = makeUnique<Pointer::CPointerManager>();
+            Pointer::mgr();
 
             LOG(Log::DEBUG, "Creating the AsyncResourceGatherer!");
             g_pAsyncResourceGatherer = makeUnique<Hyprgraphics::CAsyncResourceGatherer>();
@@ -770,6 +788,9 @@ void CCompositor::initManagers(eManagersInitStage stage) {
             LOG(Log::DEBUG, "Creating the HyprRenderer!");
             g_pHyprRenderer = makeUnique<CHyprGLRenderer>();
 
+            LOG(Log::DEBUG, "Creating the hyprtoolkit host!");
+            Toolkit::host()->init();
+
             LOG(Log::DEBUG, "Creating the ProtocolManager!");
             g_pProtocolManager = makeUnique<CProtocolManager>();
 
@@ -778,10 +799,6 @@ void CCompositor::initManagers(eManagersInitStage stage) {
 
             LOG(Log::DEBUG, "Creating the SessionLockManager!");
             g_pSessionLockManager = makeUnique<CSessionLockManager>();
-
-            // init focus state els
-            Desktop::History::windowTracker();
-            Desktop::History::workspaceTracker();
 
             // init states
             Desktop::windowState();
@@ -816,7 +833,7 @@ void CCompositor::initManagers(eManagersInitStage stage) {
             g_pDecorationPositioner = makeUnique<CDecorationPositioner>();
 
             LOG(Log::DEBUG, "Creating the CursorManager!");
-            Pointer::Cursor::mgr() = makeUnique<Pointer::Cursor::CCursorManager>();
+            Pointer::Cursor::mgr();
 
             LOG(Log::DEBUG, "Creating the VersionKeeper!");
             g_pVersionKeeperMgr = makeUnique<CVersionKeeperManager>();
@@ -901,56 +918,6 @@ void CCompositor::startCompositor() {
     // This blocks until we are done.
     LOG(Log::DEBUG, "Hyprland is ready, running the event loop!");
     g_pEventLoopManager->enterLoop();
-}
-
-// returns a delta
-Vector2D CCompositor::parseWindowVectorArgsRelative(const std::string& args, const Vector2D& relativeTo) {
-    if (!args.contains(' ') && !args.contains('\t'))
-        return relativeTo;
-
-    const auto PMONITOR = Desktop::focusState()->monitor();
-
-    bool       xIsPercent = false;
-    bool       yIsPercent = false;
-    bool       isExact    = false;
-
-    CVarList2  varList(std::string{args}, 0, 's', true);
-    auto       x = varList[0];
-    auto       y = varList[1];
-
-    if (x == "exact") {
-        x       = varList[1];
-        y       = varList[2];
-        isExact = true;
-    }
-
-    if (x.contains('%')) {
-        xIsPercent = true;
-        x          = x.substr(0, x.length() - 1);
-    }
-
-    if (y.contains('%')) {
-        yIsPercent = true;
-        y          = y.substr(0, y.length() - 1);
-    }
-
-    if (!isNumber2(x) || !isNumber2(y)) {
-        LOG(Log::ERR, "parseWindowVectorArgsRelative: args not numbers");
-        return relativeTo;
-    }
-
-    int X = 0;
-    int Y = 0;
-
-    if (isExact) {
-        X = xIsPercent ? *strToNumber<float>(x) * 0.01 * PMONITOR->m_size.x : *strToNumber<int64_t>(x);
-        Y = yIsPercent ? *strToNumber<float>(y) * 0.01 * PMONITOR->m_size.y : *strToNumber<int64_t>(y);
-    } else {
-        X = xIsPercent ? (*strToNumber<float>(x) * 0.01 * relativeTo.x) + relativeTo.x : *strToNumber<int64_t>(x) + relativeTo.x;
-        Y = yIsPercent ? (*strToNumber<float>(y) * 0.01 * relativeTo.y) + relativeTo.y : *strToNumber<int64_t>(y) + relativeTo.y;
-    }
-
-    return Vector2D(X, Y);
 }
 
 void CCompositor::performUserChecks() {

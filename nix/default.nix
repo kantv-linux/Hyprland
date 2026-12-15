@@ -17,6 +17,8 @@
   hyprgraphics,
   hyprland-protocols,
   hyprland-guiutils,
+  hyprtoolkit,
+  hyprtoolkit-lua,
   hyprutils,
   hyprwayland-scanner,
   hyprwire,
@@ -183,6 +185,8 @@ customStdenv.mkDerivation (finalAttrs: {
       hyprcursor
       hyprgraphics
       hyprland-protocols
+      hyprtoolkit
+      hyprtoolkit-lua
       hyprutils
       hyprwire
       lcms2
@@ -270,6 +274,7 @@ customStdenv.mkDerivation (finalAttrs: {
       install hyprtester/xdg-activation-self -t $out/bin
       install hyprtester/xdg-initial-maximize -t $out/bin
       install hyprtester/popup-render -t $out/bin
+      install hyprtester/primary-selection -t $out/bin
       install hyprtester/fractional-subsurface -t $out/bin
       install hyprtester/wlr-foreign-toplevel -t $out/bin
       install hyprtester/toplevel-capture -t $out/bin

@@ -51,7 +51,7 @@ class CEventLoopManager {
 
     void enterLoop();
 
-    // Note: will remove the timer if the ptr is lost.
+    // Note: timers are held weakly. Keep the SP alive for as long as the timer should fire.
     void addTimer(SP<CEventLoopTimer> timer);
     void removeTimer(SP<CEventLoopTimer> timer);
 
@@ -70,6 +70,8 @@ class CEventLoopManager {
     struct SIdleData {
         wl_event_source*                                        eventSource = nullptr;
         std::vector<std::pair<uint64_t, std::function<void()>>> fns;
+        decltype(fns)                                           spareFns;
+        decltype(fns)*                                          running = nullptr;
     };
 
     WP<SReadableWaiter> doOnReadable(Hyprutils::OS::CFileDescriptor fd, std::function<void()>&& fn);
@@ -94,7 +96,7 @@ class CEventLoopManager {
     } m_wayland;
 
     struct {
-        std::vector<SP<CEventLoopTimer>> timers;
+        std::vector<WP<CEventLoopTimer>> timers;
         Hyprutils::OS::CFileDescriptor   timerfd;
         bool                             recalcScheduled = false;
     } m_timers;

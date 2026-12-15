@@ -400,7 +400,7 @@ void CMasterAlgorithm::resizeTarget(const Vector2D& Δ, SP<ITarget> target, eRec
 
             const float totalSize       = isStackVertical ? WORKAREA.h : WORKAREA.w;
             const float minSize         = totalSize / nodesInSameColumn * 0.2;
-            const bool  resizePrevNodes = isStackVertical ? (TOP || DISPLAYBOTTOM) && !DISPLAYTOP : (LEFT || DISPLAYRIGHT) && !DISPLAYLEFT;
+            bool        resizePrevNodes = isStackVertical ? (TOP || DISPLAYBOTTOM) && !DISPLAYTOP : (LEFT || DISPLAYRIGHT) && !DISPLAYLEFT;
 
             int         nodesLeft = 0;
             float       sizeLeft  = 0;
@@ -415,10 +415,21 @@ void CMasterAlgorithm::resizeTarget(const Vector2D& Δ, SP<ITarget> target, eRec
                 sizeLeft += isStackVertical ? it->size.y : it->size.x;
                 nodesLeft++;
             };
+
+            if (NONE) {
+                // a keyboard resize has no edge: take space from the following nodes, or the previous ones on the last node
+                std::for_each(std::next(NODEIT), m_masterNodesData.end(), checkNodesLeft);
+                resizePrevNodes = nodesLeft == 0;
+                nodesLeft       = 0;
+                sizeLeft        = 0;
+                nodeCount       = 0;
+            }
+
             float resizeDiff;
             if (resizePrevNodes) {
                 std::for_each(std::next(REVNODEIT), m_masterNodesData.rend(), checkNodesLeft);
-                resizeDiff = -RESIZEDELTA;
+                // dragging an edge moves it the other way, a keyboard resize is a plain size delta
+                resizeDiff = NONE ? RESIZEDELTA : -RESIZEDELTA;
             } else {
                 std::for_each(std::next(NODEIT), m_masterNodesData.end(), checkNodesLeft);
                 resizeDiff = RESIZEDELTA;
@@ -428,8 +439,8 @@ void CMasterAlgorithm::resizeTarget(const Vector2D& Δ, SP<ITarget> target, eRec
             const float maxSizeIncrease = sizeLeft - nodesLeft * minSize;
             const float maxSizeDecrease = minSize - nodeSize;
 
-            // leaves enough room for the other nodes
-            resizeDiff = std::clamp(resizeDiff, maxSizeDecrease, maxSizeIncrease);
+            // leaves enough room for the other nodes. Nodes can already be below minSize, keep the range valid.
+            resizeDiff = std::clamp(resizeDiff, std::min(maxSizeDecrease, maxSizeIncrease), maxSizeIncrease);
             PNODE->percSize += resizeDiff / SIZE;
 
             // resize the other nodes
@@ -470,10 +481,10 @@ void CMasterAlgorithm::swapTargets(SP<ITarget> a, SP<ITarget> b) {
 void CMasterAlgorithm::moveTargetInDirection(SP<ITarget> t, Math::eDirection dir, bool silent) {
     static auto PMONITORFALLBACK = CConfigValue<Config::BOOL>("binds:window_direction_monitor_fallback");
 
-    const auto  PWINDOW2 = Desktop::windowState()->query().inDirection(t->window(), dir);
-
     if (!t->window())
         return;
+
+    const auto   PWINDOW2 = Desktop::windowState()->query().inDirection(t->window(), dir);
 
     PHLWORKSPACE targetWs;
 
@@ -482,7 +493,7 @@ void CMasterAlgorithm::moveTargetInDirection(SP<ITarget> t, Math::eDirection dir
         const auto PMONINDIR = State::monitorState()->query().relativeTo(t->space()->workspace()->m_monitor.lock()).inDirection(dir).run();
         if (PMONINDIR)
             targetWs = PMONINDIR->m_activeWorkspace;
-    } else
+    } else if (PWINDOW2)
         targetWs = PWINDOW2->m_workspace;
 
     if (!targetWs)

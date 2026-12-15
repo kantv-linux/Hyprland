@@ -150,7 +150,7 @@ IHyprRenderer::IHyprRenderer() {
 
     // cursor hiding stuff
 
-    static auto P = Event::bus()->m_events.input.keyboard.key.listen([&](IKeyboard::SKeyEvent e, Event::SCallbackInfo&) {
+    m_listeners.keyboardKey = Event::bus()->m_events.input.keyboard.key.listen([this](IKeyboard::SKeyEvent e, Event::SCallbackInfo&) {
         if (m_cursorHiddenConditions.hiddenOnKeyboard)
             return;
 
@@ -158,7 +158,7 @@ IHyprRenderer::IHyprRenderer() {
         ensureCursorRenderingMode();
     });
 
-    static auto P2 = Event::bus()->m_events.input.mouse.move.listen([&](Vector2D pos, Event::SCallbackInfo&) {
+    m_listeners.mouseMove = Event::bus()->m_events.input.mouse.move.listen([this](Vector2D pos, Event::SCallbackInfo&) {
         if (!m_cursorHiddenConditions.hiddenOnKeyboard && m_cursorHiddenConditions.hiddenOnTouch == g_pInputManager->m_lastInputTouch &&
             m_cursorHiddenConditions.hiddenOnTablet == g_pInputManager->m_lastInputTablet && !m_cursorHiddenConditions.hiddenOnTimeout)
             return;
@@ -170,7 +170,7 @@ IHyprRenderer::IHyprRenderer() {
         ensureCursorRenderingMode();
     });
 
-    static auto P3 = Event::bus()->m_events.monitor.focused.listen([&](PHLMONITOR mon) {
+    m_listeners.monitorFocused = Event::bus()->m_events.monitor.focused.listen([this](PHLMONITOR mon) {
         g_pEventLoopManager->doLater([this]() {
             if (!ErrorOverlay::overlay()->active())
                 return;
@@ -180,7 +180,7 @@ IHyprRenderer::IHyprRenderer() {
         });
     });
 
-    static auto P4 = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW window) {
+    m_listeners.windowUpdateRules = Event::bus()->m_events.window.updateRules.listen([this](PHLWINDOW window) {
         if (window->m_ruleApplicator->renderUnfocused().valueOrDefault())
             addWindowToRenderUnfocused(window);
     });
@@ -203,7 +203,8 @@ IHyprRenderer::IHyprRenderer() {
                     continue;
                 }
 
-                if (!w->wlSurface() || !w->wlSurface()->resource() || shouldRenderWindow(w.lock()))
+                // windows can pass shouldRenderWindow and still be skipped at alpha 0 (e.g. inactive group members)
+                if (!w->wlSurface() || !w->wlSurface()->resource() || (shouldRenderWindow(w.lock()) && w->presentation().renderPresentation().alphaVisible))
                     continue;
 
                 w->wlSurface()->resource()->breadthfirst(
@@ -672,7 +673,7 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
     renderdata.fadeAlpha = presentation.fadeAlpha;
     renderdata.alpha     = presentation.alpha;
     renderdata.decorate  = decorate && !pWindow->backend().traits().suggestsNoBorder && !Fullscreen::controller()->isPresentedFullscreen(pWindow, Fullscreen::FSMODE_FULLSCREEN);
-    renderdata.rounding  = standalone || renderdata.dontRound ? Math::SCornerRadii{} : pWindow->presentation().rounding() * pMonitor->m_scale;
+    renderdata.rounding  = standalone || renderdata.dontRound ? Math::SCornerRadii{} : pWindow->presentation().surfaceRounding() * pMonitor->m_scale;
     renderdata.roundingPower = standalone || renderdata.dontRound ? 2.0f : pWindow->presentation().roundingPower();
     renderdata.blur          = !standalone && !ctx.m_renderingSnapshot && pWindow->shouldBlur(presentation);
     renderdata.pWindow       = pWindow;
@@ -1980,6 +1981,10 @@ void IHyprRenderer::abortRender() {
     finishRender();
 }
 
+void IHyprRenderer::syncPendingBufferUses() {
+    ;
+}
+
 void IHyprRenderer::finishRender() {
     if (m_context.m_currentRenderbuffer)
         m_context.m_currentRenderbuffer->unbind();
@@ -2160,7 +2165,9 @@ SCMSettings IHyprRenderer::getCMSettings(CRenderContext& ctx, const NColorManage
     const auto                          sdrEOTF = NTransferFunction::fromConfig();
     NColorManagement::eTransferFunction srcTF;
 
-    const int                           tonemapMode = shouldUseSurface && ctx.m_data.currentWindow ? ctx.m_data.currentWindow->m_ruleApplicator->tonemap().valueOr(1) : 1;
+    int                                 tonemapMode = shouldUseSurface && ctx.m_data.currentWindow ? ctx.m_data.currentWindow->m_ruleApplicator->tonemap().valueOr(1) : 1;
+    if (ctx.m_clipTonemap)
+        tonemapMode = 2;
 
     if (shouldUseSurface && ctx.m_data.surface.valid() &&
         (imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_GAMMA22 || imageDescription->value().transferFunction == CM_TRANSFER_FUNCTION_SRGB)) {
@@ -2622,7 +2629,7 @@ static void applyAutoHDR(PHLMONITOR pMonitor, bool wantHDR, bool configuredHDR) 
     if (!*PAUTOHDR || DESC_IS_HDR == wantHDR || (DESC_IS_HDR && configuredHDR))
         return;
 
-    const auto targetCM = wantHDR ? (*PAUTOHDR == 2 ? NCMType::CM_HDR_EDID : NCMType::CM_HDR) : pMonitor->m_cmType;
+    const auto targetCM = wantHDR ? pMonitor->getAutoHDRType() : pMonitor->m_cmType;
     LOG(Log::INFO, "[CM] Auto HDR: changing monitor cm to {}", sc<uint8_t>(targetCM));
     pMonitor->applyCMType(targetCM, pMonitor->m_sdrEotf);
     pMonitor->m_previousFSWindow.reset(); // trigger CTM update
@@ -2784,10 +2791,13 @@ void IHyprRenderer::handleFullscreenSettings(PHLMONITOR pMonitor) {
         pMonitor->m_output->state->setCTM(pMonitor->m_ctm);
     }
 
-    // the fullscreen surface's preferred description depends on the fullscreen window, see getPreferredImageDescription()
-    if (*PAUTOHDR && PROTO::colorManagement && pMonitor->supportsHDR() && FULLSCREEN_WINDOW != pMonitor->m_autoHDRWindow) {
-        pMonitor->m_autoHDRWindow = FULLSCREEN_WINDOW;
-        PROTO::colorManagement->recheckFeedbacks();
+    // the fullscreen surface's preferred description depends on prefersHDRFor(), see getPreferredImageDescription()
+    if (PROTO::colorManagement) {
+        const auto AUTO_HDR_WINDOW = pMonitor->prefersHDRFor(FULLSCREEN_WINDOW) ? FULLSCREEN_WINDOW : nullptr;
+        if (AUTO_HDR_WINDOW != pMonitor->m_autoHDRWindow) {
+            pMonitor->m_autoHDRWindow = AUTO_HDR_WINDOW;
+            PROTO::colorManagement->recheckFeedbacks();
+        }
     }
 
     pMonitor->m_previousFSWindow = FULLSCREEN_WINDOW;
@@ -3160,10 +3170,11 @@ void IHyprRenderer::damageRegion(const CRegion& rg) {
 
 void IHyprRenderer::damageMirrorsWith(PHLMONITOR pMonitor, const CRegion& pRegion) {
     for (auto const& mirror : pMonitor->m_mirrors) {
+        const auto monitor = mirror.lock();
+        if (!monitor)
+            continue;
 
         // transform the damage here, so it won't get clipped by the monitor damage ring
-        auto    monitor = mirror;
-
         CRegion transformed{pRegion};
 
         // we want to transform to the same box as in CHyprOpenGLImpl::renderMirrored
@@ -3175,10 +3186,8 @@ void IHyprRenderer::damageMirrorsWith(PHLMONITOR pMonitor, const CRegion& pRegio
         transformed.scale(scale);
         transformed.translate(Vector2D(monbox.x, monbox.y));
 
-        mirror->addDamage(transformed);
-
-        if (auto m = mirror.lock())
-            m->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
+        monitor->addDamage(transformed);
+        monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
     }
 }
 

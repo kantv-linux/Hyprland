@@ -111,10 +111,12 @@ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
     // could have abovelock surface, thus only use lock if no ls found
     if (g_pSessionLockManager->isSessionLocked() && m_foundLSToFocus.expired()) {
         m_touchData.touchFocusLockSurface = g_pSessionLockManager->getSessionLockSurfaceForMonitor(PMONITOR->m_id);
-        if (!m_touchData.touchFocusLockSurface)
+        if (!m_touchData.touchFocusLockSurface) {
             LOG(Log::WARN, "The session is locked but can't find a lock surface");
-        else
-            m_touchData.touchFocusSurface = m_touchData.touchFocusLockSurface->surface->surface();
+            return;
+        }
+
+        m_touchData.touchFocusSurface = m_touchData.touchFocusLockSurface->surface->surface();
     } else {
         m_touchData.touchFocusLockSurface.reset();
         m_touchData.touchFocusWindow  = m_foundWindowToFocus;
@@ -132,7 +134,9 @@ void CInputManager::onTouchDown(ITouch::SDownEvent e) {
             local = m_touchData.touchFocusWindow->backend().surfaceLocalToBuffer(TOUCH_COORDS - m_touchData.touchFocusWindow->position(Desktop::View::IGeometric::GEOMETRIC_GOAL));
             m_touchData.touchSurfaceOrigin = m_touchData.touchFocusWindow->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
         } else {
-            Desktop::viewState()->hitTest().windowSurfaceAt(TOUCH_COORDS, m_touchData.touchFocusWindow.lock(), local);
+            if (!Desktop::viewState()->hitTest().windowSurfaceAt(TOUCH_COORDS, m_touchData.touchFocusWindow.lock(), local))
+                local = TOUCH_COORDS - m_touchData.touchFocusWindow->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
+
             m_touchData.touchSurfaceOrigin = TOUCH_COORDS - local;
         }
     } else if (!m_touchData.touchFocusLS.expired()) {
