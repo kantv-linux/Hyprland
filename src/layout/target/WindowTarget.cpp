@@ -20,9 +20,9 @@
 #include "../../state/MonitorState.hpp"
 #include "../../workspace/HLWorkspace.hpp"
 #include "../../desktop/view/window/WindowGroupMembership.hpp"
-#include "../../managers/fullscreen/FullscreenController.hpp"
+#include "../../fullscreen/FullscreenController.hpp"
 #include "../../desktop/view/Group.hpp"
-#include "../../managers/input/InputManager.hpp"
+#include "../../input/InputManager.hpp"
 #include "../../helpers/math/Expression.hpp"
 
 #include <hyprutils/utils/ScopeGuard.hpp>
@@ -60,8 +60,8 @@ void CWindowTarget::updatePos(uint8_t flags) {
         return window()->grouping().group() ? window()->grouping().group()->current() : window();
     };
 
-    g_pHyprRenderer->damageWindow(m_window.lock());
-    CScopeGuard x([this] { g_pHyprRenderer->damageWindow(m_window.lock()); });
+    Render::renderer()->damageWindow(m_window.lock());
+    CScopeGuard x([this] { Render::renderer()->damageWindow(m_window.lock()); });
 
     if (!m_space || !m_space->workspace())
         return;
@@ -76,7 +76,7 @@ void CWindowTarget::updatePos(uint8_t flags) {
 
     if (!validMapped(m_window)) {
         if (m_window)
-            g_layoutManager->removeTarget(m_window->layoutTarget());
+            Layout::mgr()->removeTarget(m_window->layoutTarget());
         return;
     }
 
@@ -145,7 +145,7 @@ void CWindowTarget::updatePos(uint8_t flags) {
 
     /* Non-Fs Tiled Windows */
 
-    g_pHyprRenderer->damageWindow(window());
+    Render::renderer()->damageWindow(window());
 
     const auto VISUAL_BOX = visualAllocation(m_window.lock());
     auto       calcPos    = VISUAL_BOX.pos();
@@ -457,7 +457,7 @@ bool CWindowTarget::clampWindowSize(const std::optional<Vector2D> minSize, const
 
 std::optional<double> CWindowTarget::calculateSingleExpr(const std::string& s) {
     const auto        PMONITOR     = m_window->m_monitor ? m_window->m_monitor : Desktop::focusState()->monitor();
-    const auto        CURSOR_LOCAL = g_pInputManager->getMouseCoordsInternal() - (PMONITOR ? PMONITOR->m_position : Vector2D{});
+    const auto        CURSOR_LOCAL = Input::mgr()->getMouseCoordsInternal() - (PMONITOR ? PMONITOR->m_position : Vector2D{});
 
     Math::CExpression expr;
     expr.addVariable("window_w", m_window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL).x);
@@ -494,7 +494,7 @@ void CWindowTarget::sendWindowSize(bool force) {
 }
 
 void CWindowTarget::damageEntire() {
-    g_pHyprRenderer->damageWindow(m_window.lock());
+    Render::renderer()->damageWindow(m_window.lock());
 }
 
 void CWindowTarget::warpPositionSize() {

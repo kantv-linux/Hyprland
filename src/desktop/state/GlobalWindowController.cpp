@@ -8,12 +8,12 @@
 #include "../../output/Monitor.hpp"
 #include "../../layout/LayoutManager.hpp"
 #include "../../layout/target/Target.hpp"
-#include "../../managers/fullscreen/FullscreenController.hpp"
+#include "../../fullscreen/FullscreenController.hpp"
 
 using namespace Desktop;
 
 UP<CGlobalWindowController>& Desktop::globalWindowController() {
-    static UP<CGlobalWindowController> p = makeUnique<CGlobalWindowController>();
+    static UP<CGlobalWindowController> p;
     return p;
 }
 
@@ -73,7 +73,7 @@ void CGlobalWindowController::moveWindowToWorkspace(PHLWINDOW pWindow, PHLWORKSP
     if (pWindow->grouping().group())
         pWindow->grouping().group()->updateWorkspace(pWorkspace);
 
-    g_layoutManager->newTarget(pWindow->layoutTarget(), pWorkspace->space());
+    Layout::mgr()->newTarget(pWindow->layoutTarget(), pWorkspace->space());
 
     if (FULLSCREEN)
         Fullscreen::controller()->setFullscreenMode(pWindow, FULLSCREENMODE, std::nullopt, LAYOUT_AWARE);
