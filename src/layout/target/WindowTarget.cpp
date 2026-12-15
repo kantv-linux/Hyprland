@@ -4,7 +4,7 @@
 #include "../../desktop/view/window/WindowFullscreenPolicy.hpp"
 #include "../../desktop/view/window/WindowPresentation.hpp"
 #include "../../desktop/view/window/WindowStateTracker.hpp"
-#include "../../managers/fullscreen/FullscreenController.hpp"
+#include "../../fullscreen/FullscreenController.hpp"
 
 #include "../space/Space.hpp"
 #include "../algorithm/Algorithm.hpp"
